@@ -10,15 +10,20 @@
   h2 { font-size: 15px; margin: 24px 0 10px; }
   button { padding: 8px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
   button:disabled { background: #9ca3af; cursor: default; }
+  button.secondary { background: #e5e7eb; color: #333; }
   button.icon { background: #e5e7eb; color: #333; padding: 2px 8px; font-size: 14px; }
   button.plus { font-size: 20px; line-height: 1; padding: 6px 14px; }
   input[type=file] { display: none; }
   input[type=text] { padding: 6px 8px; font-size: 14px; border: 1px solid #ccc; border-radius: 6px; }
+  input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
   .hint { font-size: 12px; color: #666; }
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .toolbar .hint { margin-left: auto; }
   .list { border: 1px solid #e5e7eb; border-radius: 8px; padding: 6px; min-height: 40px; }
   .item { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 6px; }
   .item.ok { cursor: grab; background: #f9fafb; }
   .item.ok:hover { background: #eef2ff; }
+  .item.selected { background: #dbeafe; }
   .item.dragging { opacity: 0.5; }
   .item img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; background: #eee; }
   .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
@@ -38,7 +43,13 @@
 
 <button type="button" id="uploadBtn">Upload .png or .jpg</button>
 <input type="file" id="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple>
-<div class="hint" style="margin:8px 0">Kéo ảnh (đã upload thành công) từ danh sách vào một zip bên dưới.</div>
+
+<div class="toolbar">
+  <button type="button" class="secondary" id="chooseAll">Choose all</button>
+  <button type="button" class="secondary" id="chooseRemaining">Select all of the remaining</button>
+  <span class="hint" id="selCount"></span>
+</div>
+<div class="hint" style="margin-bottom:8px">Kéo ảnh (đã upload thành công) từ danh sách vào một zip bên dưới. Nếu ảnh đang được chọn, kéo sẽ đưa cả nhóm đã chọn vào zip.</div>
 <div class="list" id="list"></div>
 
 <h2>ZIP</h2>
@@ -54,8 +65,9 @@
 
   const images = new Map();  // id -> { id, name, size, url, status: 'loading'|'ok'|'error', data, error }
   const zips = [];           // { id, name, items: [imageId...], el }
+  const selected = new Set(); // ids of selected images
   let seq = 0;
-  let draggingId = null;
+  let draggingIds = [];       // ids being dragged
 
   const setStatus = msg => statusEl.textContent = msg;
 
@@ -72,6 +84,8 @@
     return el;
   }
   const fmtKB = n => (n / 1024).toFixed(1) + ' KB';
+  const okImages = () => [...images.values()].filter(r => r.status === 'ok');
+  const inAnyZip = id => zips.some(z => z.items.includes(id));
 
   // ---- CRC-32 ----
   const CRC_TABLE = (() => {
@@ -199,18 +213,44 @@
   });
   $('uploadBtn').addEventListener('click', () => fileInput.click());
 
+  // ---- Selection ----
+  $('chooseAll').addEventListener('click', () => {
+    okImages().forEach(r => selected.add(r.id));
+    renderImages();
+    setStatus(`Selected ${selected.size} image(s).`);
+  });
+  $('chooseRemaining').addEventListener('click', () => {
+    selected.clear();
+    okImages().filter(r => !inAnyZip(r.id)).forEach(r => selected.add(r.id));
+    renderImages();
+    setStatus(`Selected ${selected.size} remaining image(s) not yet in a zip.`);
+  });
+
+  function updateSelCount() {
+    $('selCount').textContent = selected.size ? `${selected.size} selected` : '';
+  }
+
   function renderImages() {
     listEl.replaceChildren();
     if (!images.size) {
       listEl.append(h('div', { class: 'hint', style: 'padding:6px' }, 'Chưa có ảnh nào.'));
-      return;
     }
     for (const r of images.values()) {
       const ok = r.status === 'ok';
+      const isSel = selected.has(r.id);
       const meta = r.status === 'loading' ? 'Đang tải…'
                  : r.status === 'error' ? 'Lỗi: ' + r.error
                  : fmtKB(r.size);
-      const row = h('div', { class: 'item' + (ok ? ' ok' : ''), draggable: ok },
+      const check = h('input', {
+        type: 'checkbox', checked: isSel, disabled: !ok, title: 'Chọn',
+        onchange: e => {
+          e.target.checked ? selected.add(r.id) : selected.delete(r.id);
+          row.classList.toggle('selected', selected.has(r.id));
+          updateSelCount();
+        }
+      });
+      const row = h('div', { class: 'item' + (ok ? ' ok' : '') + (isSel ? ' selected' : ''), draggable: ok },
+        check,
         h('img', { src: r.url, alt: '' }),
         h('span', { class: 'name', title: r.name }, r.name),
         h('span', { class: 'meta' + (r.status === 'error' ? ' err' : '') }, meta),
@@ -218,18 +258,22 @@
       );
       if (ok) {
         row.addEventListener('dragstart', e => {
-          draggingId = r.id;
-          e.dataTransfer.setData('text/plain', r.id);
+          // If this image is part of the selection, drag the whole selection (in list order)
+          draggingIds = selected.has(r.id)
+            ? okImages().map(x => x.id).filter(id => selected.has(id))
+            : [r.id];
+          e.dataTransfer.setData('text/plain', draggingIds.join(','));
           e.dataTransfer.effectAllowed = 'copy';
           row.classList.add('dragging');
         });
         row.addEventListener('dragend', () => {
-          draggingId = null;
+          draggingIds = [];
           row.classList.remove('dragging');
         });
       }
       listEl.append(row);
     }
+    updateSelCount();
   }
 
   function removeImage(id) {
@@ -237,6 +281,7 @@
     if (!r) return;
     URL.revokeObjectURL(r.url);
     images.delete(id);
+    selected.delete(id);
     for (const z of zips) {
       const before = z.items.length;
       z.items = z.items.filter(x => x !== id);
@@ -268,7 +313,7 @@
     );
     input.addEventListener('input', () => { z.name = input.value; });
     body.addEventListener('dragover', e => {
-      if (draggingId && images.get(draggingId)?.status === 'ok') {
+      if (draggingIds.length) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
         body.classList.add('over');
@@ -278,12 +323,19 @@
     body.addEventListener('drop', e => {
       e.preventDefault();
       body.classList.remove('over');
-      const id = e.dataTransfer.getData('text/plain') || draggingId;
-      const r = images.get(id);
-      if (!r || r.status !== 'ok') return;
-      z.items.push(id);
+      const ids = draggingIds.length
+        ? draggingIds
+        : (e.dataTransfer.getData('text/plain') || '').split(',');
+      const added = [];
+      for (const id of ids) {
+        const r = images.get(id);
+        if (r && r.status === 'ok') { z.items.push(id); added.push(r.name); }
+      }
+      if (!added.length) return;
       renderZip(z);
-      setStatus(`Added ${r.name} to ${z.name}.`);
+      setStatus(added.length === 1
+        ? `Added ${added[0]} to ${z.name}.`
+        : `Added ${added.length} images to ${z.name}.`);
     });
     z.el = { root, input, body, count, dl };
     zipsEl.append(root);
