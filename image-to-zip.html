@@ -5,62 +5,73 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Image to ZIP</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 480px; margin: 40px auto; padding: 0 16px; color: #222; }
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #222; }
   h1 { font-size: 20px; margin-bottom: 20px; }
-  .row { margin-bottom: 14px; }
-  button { padding: 9px 16px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+  h2 { font-size: 15px; margin: 24px 0 10px; }
+  button { padding: 8px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
   button:disabled { background: #9ca3af; cursor: default; }
-  label.btn { display: inline-block; }
+  button.icon { background: #e5e7eb; color: #333; padding: 2px 8px; font-size: 14px; }
+  button.plus { font-size: 20px; line-height: 1; padding: 6px 14px; }
   input[type=file] { display: none; }
-  input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 14px; border: 1px solid #ccc; border-radius: 6px; }
-  .hint { font-size: 12px; color: #666; margin-top: 4px; }
-  #preview { display: block; max-width: 100%; max-height: 220px; margin-top: 10px; border-radius: 6px; }
-  #status { font-size: 13px; color: #555; min-height: 18px; margin-top: 8px; }
+  input[type=text] { padding: 6px 8px; font-size: 14px; border: 1px solid #ccc; border-radius: 6px; }
+  .hint { font-size: 12px; color: #666; }
+  .list { border: 1px solid #e5e7eb; border-radius: 8px; padding: 6px; min-height: 40px; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 6px; }
+  .item.ok { cursor: grab; background: #f9fafb; }
+  .item.ok:hover { background: #eef2ff; }
+  .item.dragging { opacity: 0.5; }
+  .item img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; background: #eee; }
+  .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+  .item .meta { font-size: 12px; color: #666; white-space: nowrap; }
+  .item .meta.err { color: #b91c1c; }
+  .zip { border: 1px solid #d1d5db; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .zip-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .zip-head input { flex: 1; }
+  .drop { min-height: 80px; border: 2px dashed #d1d5db; border-radius: 6px; padding: 6px; }
+  .drop.over { border-color: #2563eb; background: #eff6ff; }
+  .zip-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+  #status { font-size: 13px; color: #555; min-height: 18px; margin-top: 12px; }
 </style>
 </head>
 <body>
 <h1>Image → ZIP</h1>
 
-<div class="row">
-  <label class="btn">
-    <button type="button" id="uploadBtn">Upload .png or .jpg</button>
-    <input type="file" id="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg">
-  </label>
-  <img id="preview" hidden alt="">
-</div>
+<button type="button" id="uploadBtn">Upload .png or .jpg</button>
+<input type="file" id="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple>
+<div class="hint" style="margin:8px 0">Kéo ảnh (đã upload thành công) từ danh sách vào một zip bên dưới.</div>
+<div class="list" id="list"></div>
 
-<div class="row">
-  <button type="button" id="makeBtn" disabled>Make me .zip</button>
-</div>
-
-<div class="row">
-  <label for="name"><strong>Pick a name</strong></label>
-  <input type="text" id="name" value="pic.zip">
-  <div class="hint">Default: pic.zip (".zip" is added if missing)</div>
-</div>
-
-<div class="row">
-  <button type="button" id="dlBtn" disabled>Download to my device (Browse destination)</button>
-  <div class="hint" id="hint"></div>
-</div>
+<h2>ZIP</h2>
+<button type="button" class="plus" id="addZip" title="Tạo file .zip rỗng">+</button>
+<div id="zips" style="margin-top:12px"></div>
 
 <div id="status"></div>
 
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const fileInput = $('file'), preview = $('preview'), makeBtn = $('makeBtn'),
-        dlBtn = $('dlBtn'), nameInput = $('name'), statusEl = $('status'), hint = $('hint');
+  const fileInput = $('file'), listEl = $('list'), zipsEl = $('zips'), statusEl = $('status');
 
-  let imageFile = null;   // the uploaded File
-  let zipBlob = null;     // the built ZIP
+  const images = new Map();  // id -> { id, name, size, url, status: 'loading'|'ok'|'error', data, error }
+  const zips = [];           // { id, name, items: [imageId...], el }
+  let seq = 0;
+  let draggingId = null;
 
   const setStatus = msg => statusEl.textContent = msg;
 
-  // Hint about browser support for choosing the destination folder
-  hint.textContent = window.showSaveFilePicker
-    ? 'A save dialog will let you choose the folder.'
-    : 'Your browser will save to its default download folder.';
+  // Small DOM helper: text is always set via textContent (safe for file names)
+  function h(tag, props = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k in el) el[k] = v;
+      else el.setAttribute(k, v);
+    }
+    for (const kid of kids) el.append(kid);
+    return el;
+  }
+  const fmtKB = n => (n / 1024).toFixed(1) + ' KB';
 
   // ---- CRC-32 ----
   const CRC_TABLE = (() => {
@@ -72,137 +83,262 @@
     }
     return t;
   })();
-
   function crc32(bytes) {
     let c = 0xFFFFFFFF;
     for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
 
-  // ---- Minimal ZIP writer (one file, stored / no compression) ----
-  function buildZip(entryName, data) {
-    const nameBytes = new TextEncoder().encode(entryName);
-    const crc = crc32(data);
-    const size = data.length;
-
+  // ---- Minimal ZIP writer: many entries, stored (no compression) ----
+  function buildZip(entries) {
+    const enc = new TextEncoder();
     const d = new Date();
     const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
     const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
 
-    // Local file header + data
-    const local = new Uint8Array(30 + nameBytes.length + size);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true);   // signature
-    lv.setUint16(4, 20, true);           // version needed
-    lv.setUint16(6, 0x0800, true);       // flags: UTF-8 names
-    lv.setUint16(8, 0, true);            // method: stored
-    lv.setUint16(10, dosTime, true);
-    lv.setUint16(12, dosDate, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true);        // compressed size
-    lv.setUint32(22, size, true);        // uncompressed size
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);           // extra length
-    local.set(nameBytes, 30);
-    local.set(data, 30 + nameBytes.length);
+    const parts = [], central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = enc.encode(e.name);
+      const crc = crc32(e.data), size = e.data.length;
 
-    // Central directory header
-    const cd = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(cd.buffer);
-    cv.setUint32(0, 0x02014b50, true);   // signature
-    cv.setUint16(4, 20, true);           // version made by
-    cv.setUint16(6, 20, true);           // version needed
-    cv.setUint16(8, 0x0800, true);       // flags
-    cv.setUint16(10, 0, true);           // method
-    cv.setUint16(12, dosTime, true);
-    cv.setUint16(14, dosDate, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, size, true);
-    cv.setUint32(24, size, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint32(42, 0, true);           // offset of local header
-    cd.set(nameBytes, 46);
+      const lh = new Uint8Array(30 + nb.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);      // UTF-8 names
+      lv.setUint16(8, 0, true);           // stored
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nb.length, true);
+      lh.set(nb, 30);
+      parts.push(lh, e.data);
 
-    // End of central directory
+      const ch = new Uint8Array(46 + nb.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nb.length, true);
+      cv.setUint32(42, offset, true);     // local header offset
+      ch.set(nb, 46);
+      central.push(ch);
+
+      offset += lh.length + size;
+    }
+    const cdSize = central.reduce((s, c) => s + c.length, 0);
     const end = new Uint8Array(22);
     const ev = new DataView(end.buffer);
     ev.setUint32(0, 0x06054b50, true);
-    ev.setUint16(8, 1, true);            // entries on this disk
-    ev.setUint16(10, 1, true);           // total entries
-    ev.setUint32(12, cd.length, true);   // central directory size
-    ev.setUint32(16, local.length, true);// central directory offset
-
-    return new Blob([local, cd, end], { type: 'application/zip' });
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
   }
 
-  // ---- UI handlers ----
-  $('uploadBtn').addEventListener('click', () => fileInput.click());
-
-  fileInput.addEventListener('change', () => {
-    const f = fileInput.files[0];
-    zipBlob = null;
-    dlBtn.disabled = true;
-    if (!f) { imageFile = null; makeBtn.disabled = true; preview.hidden = true; return; }
-    if (!/^image\/(png|jpeg)$/.test(f.type) && !/\.(png|jpe?g)$/i.test(f.name)) {
-      setStatus('Please choose a .png or .jpg file.');
-      imageFile = null; makeBtn.disabled = true; preview.hidden = true; fileInput.value = '';
-      return;
-    }
-    imageFile = f;
-    makeBtn.disabled = false;
-    preview.src = URL.createObjectURL(f);
-    preview.hidden = false;
-    setStatus(`Selected: ${f.name} (${(f.size / 1024).toFixed(1)} KB)`);
-  });
-
-  makeBtn.addEventListener('click', async () => {
-    if (!imageFile) return;
-    makeBtn.disabled = true;
-    setStatus('Making ZIP…');
-    try {
-      const data = new Uint8Array(await imageFile.arrayBuffer());
-      zipBlob = buildZip(imageFile.name, data);
-      dlBtn.disabled = false;
-      setStatus(`ZIP ready (${(zipBlob.size / 1024).toFixed(1)} KB). Now choose a name and download.`);
-    } catch (e) {
-      setStatus('Failed to make ZIP: ' + e.message);
-    } finally {
-      makeBtn.disabled = false;
-    }
-  });
-
-  dlBtn.addEventListener('click', async () => {
-    if (!zipBlob) return;
-    let name = nameInput.value.trim() || 'pic.zip';
-    if (!/\.zip$/i.test(name)) name += '.zip';
-
+  // ---- Save: browse destination if supported, else normal download ----
+  async function saveBlob(blob, name) {
     if (window.showSaveFilePicker) {
       try {
         const handle = await window.showSaveFilePicker({
           suggestedName: name,
           types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }]
         });
-        const writable = await handle.createWritable();
-        await writable.write(zipBlob);
-        await writable.close();
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
         setStatus(`Saved as ${handle.name}.`);
         return;
       } catch (e) {
         if (e.name === 'AbortError') { setStatus('Save cancelled.'); return; }
-        // any other error: fall through to the regular download
+        // other errors: fall back to normal download
       }
     }
-
-    const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: name });
+    document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(`Downloading ${name}.`);
+  }
+
+  // ---- Uploaded images list ----
+  fileInput.addEventListener('change', async () => {
+    const files = [...fileInput.files];
+    fileInput.value = '';
+    let skipped = 0;
+    for (const f of files) {
+      if (!/^image\/(png|jpeg)$/.test(f.type) && !/\.(png|jpe?g)$/i.test(f.name)) { skipped++; continue; }
+      const id = 'i' + (++seq);
+      const rec = { id, name: f.name, size: f.size, url: URL.createObjectURL(f), status: 'loading', data: null, error: '' };
+      images.set(id, rec);
+      renderImages();
+      try {
+        rec.data = new Uint8Array(await f.arrayBuffer());
+        rec.status = 'ok';
+      } catch (e) {
+        rec.status = 'error';
+        rec.error = e.message;
+      }
+      renderImages();
+    }
+    if (skipped) setStatus(`Skipped ${skipped} file(s) that are not .png or .jpg.`);
+    else if (files.length) setStatus(`Uploaded ${files.length} file(s).`);
   });
+  $('uploadBtn').addEventListener('click', () => fileInput.click());
+
+  function renderImages() {
+    listEl.replaceChildren();
+    if (!images.size) {
+      listEl.append(h('div', { class: 'hint', style: 'padding:6px' }, 'Chưa có ảnh nào.'));
+      return;
+    }
+    for (const r of images.values()) {
+      const ok = r.status === 'ok';
+      const meta = r.status === 'loading' ? 'Đang tải…'
+                 : r.status === 'error' ? 'Lỗi: ' + r.error
+                 : fmtKB(r.size);
+      const row = h('div', { class: 'item' + (ok ? ' ok' : ''), draggable: ok },
+        h('img', { src: r.url, alt: '' }),
+        h('span', { class: 'name', title: r.name }, r.name),
+        h('span', { class: 'meta' + (r.status === 'error' ? ' err' : '') }, meta),
+        h('button', { type: 'button', class: 'icon', title: 'Xoá ảnh', onclick: () => removeImage(r.id) }, '×')
+      );
+      if (ok) {
+        row.addEventListener('dragstart', e => {
+          draggingId = r.id;
+          e.dataTransfer.setData('text/plain', r.id);
+          e.dataTransfer.effectAllowed = 'copy';
+          row.classList.add('dragging');
+        });
+        row.addEventListener('dragend', () => {
+          draggingId = null;
+          row.classList.remove('dragging');
+        });
+      }
+      listEl.append(row);
+    }
+  }
+
+  function removeImage(id) {
+    const r = images.get(id);
+    if (!r) return;
+    URL.revokeObjectURL(r.url);
+    images.delete(id);
+    for (const z of zips) {
+      const before = z.items.length;
+      z.items = z.items.filter(x => x !== id);
+      if (z.items.length !== before) renderZip(z);
+    }
+    renderImages();
+  }
+
+  // ---- ZIP cards ----
+  $('addZip').addEventListener('click', () => {
+    const n = zips.length + 1;
+    const z = { id: 'z' + (++seq), name: n === 1 ? 'pic.zip' : `pic${n}.zip`, items: [] };
+    zips.push(z);
+    buildZipCard(z);
+    setStatus(`Created ${z.name}.`);
+  });
+
+  function buildZipCard(z) {
+    const input = h('input', { type: 'text', value: z.name, placeholder: 'name.zip' });
+    const body = h('div', { class: 'drop' });
+    const count = h('span', { class: 'hint' });
+    const dl = h('button', { type: 'button', onclick: () => downloadZip(z) }, 'Download');
+    const root = h('div', { class: 'zip' },
+      h('div', { class: 'zip-head' },
+        input,
+        h('button', { type: 'button', class: 'icon', title: 'Xoá zip', onclick: () => removeZip(z) }, '×')),
+      body,
+      h('div', { class: 'zip-foot' }, count, dl)
+    );
+    input.addEventListener('input', () => { z.name = input.value; });
+    body.addEventListener('dragover', e => {
+      if (draggingId && images.get(draggingId)?.status === 'ok') {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        body.classList.add('over');
+      }
+    });
+    body.addEventListener('dragleave', () => body.classList.remove('over'));
+    body.addEventListener('drop', e => {
+      e.preventDefault();
+      body.classList.remove('over');
+      const id = e.dataTransfer.getData('text/plain') || draggingId;
+      const r = images.get(id);
+      if (!r || r.status !== 'ok') return;
+      z.items.push(id);
+      renderZip(z);
+      setStatus(`Added ${r.name} to ${z.name}.`);
+    });
+    z.el = { root, input, body, count, dl };
+    zipsEl.append(root);
+    renderZip(z);
+  }
+
+  function renderZip(z) {
+    const { body, count, dl } = z.el;
+    body.replaceChildren();
+    if (!z.items.length) {
+      body.append(h('div', { class: 'hint', style: 'padding:20px;text-align:center' }, 'Kéo ảnh vào đây'));
+    }
+    z.items.forEach((id, idx) => {
+      const r = images.get(id);
+      if (!r) return;
+      body.append(h('div', { class: 'item' },
+        h('img', { src: r.url, alt: '' }),
+        h('span', { class: 'name', title: r.name }, r.name),
+        h('button', { type: 'button', class: 'icon', title: 'Bỏ khỏi zip',
+          onclick: () => { z.items.splice(idx, 1); renderZip(z); } }, '×')));
+    });
+    count.textContent = `${z.items.length} file`;
+    dl.disabled = z.items.length === 0;
+  }
+
+  function removeZip(z) {
+    z.el.root.remove();
+    zips.splice(zips.indexOf(z), 1);
+    setStatus(`Removed ${z.name}.`);
+  }
+
+  // Build a unique entry name inside one zip (photo.png, photo (2).png, ...)
+  function uniqueName(name, used) {
+    if (!used.has(name)) { used.add(name); return name; }
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    for (let i = 2; ; i++) {
+      const cand = `${base} (${i})${ext}`;
+      if (!used.has(cand)) { used.add(cand); return cand; }
+    }
+  }
+
+  async function downloadZip(z) {
+    const entries = [], used = new Set();
+    for (const id of z.items) {
+      const r = images.get(id);
+      if (r && r.status === 'ok') entries.push({ name: uniqueName(r.name, used), data: r.data });
+    }
+    if (!entries.length) return;
+    let name = z.el.input.value.trim() || 'pic.zip';
+    if (!/\.zip$/i.test(name)) name += '.zip';
+    z.name = name;
+    await saveBlob(buildZip(entries), name);
+  }
 })();
 </script>
 </body>
